@@ -50,40 +50,35 @@ def atlat_cn_set_anchor(coll):
         del coll[_ATLAT_CN_REF_KEY]
     return True
 
-def atlat_cn_set_anchor_at_origin(context, coll):
-    """Set Anchor như cũ, nhưng nếu Collection nguồn đang không ở gốc thì tự làm đúng quy trình thủ công:
-    dời cả module về gốc (tâm = 0) -> chốt anchor -> trả đúng vị trí cũ.
+def atlat_cn_run_at_origin(context, coll, action):
+    """Chạy action() khi Collection nguồn đang ở gốc: dời cả module về gốc (tâm = 0) -> action() -> trả đúng vị trí cũ.
     Chỉ dời với Collection nguồn thật sự (đang được dùng làm instance_collection); Collection khác
-    (Scene Collection, collection thường) vẫn chỉ chốt anchor, không dời gì để không động vào object khác.
-    Trả về (ok, đã_dời)."""
+    (Scene Collection, collection thường) hoặc module đã ở gốc thì chỉ chạy action(), không dời gì
+    để không động vào object khác.  Trả về (kết quả của action, đã_dời)."""
     center = atlat_get_collection_center(coll)
-    if center is None:
-        return False, False
     scene = context.scene
-    if (coll == scene.collection or coll not in atlat_cn_get_tracked_collections()
+    if (center is None or coll == scene.collection or coll not in atlat_cn_get_tracked_collections()
             or center.length < 1e-6):
-        return atlat_cn_set_anchor(coll), False
+        return action(), False
 
     members = set(coll.objects)
     # chỉ dời object "gốc" của cây Parent trong collection (con đi theo cha, không dời hai lần)
     tops = [o for o in coll.objects if o.parent is None or o.parent not in members]
     saved = [(o, o.matrix_world.copy()) for o in tops]
     view_layer = context.view_layer
-    ok = False
+    result = None
     try:
         for o, m in saved:
             m2 = m.copy()
             m2.translation = m.translation - center
             o.matrix_world = m2
-        view_layer.update()      # handler Live (nếu bật) chạy y như khi dời tay
-        if getattr(scene, "atlat_cn_live_update", False):
-            atlat_bake_collection_offset(coll)   # chắc chắn offset đã đồng bộ với vị trí mới như handler sẽ làm
-        ok = atlat_cn_set_anchor(coll)
+        view_layer.update()      # cập nhật matrix_world; handler Live (nếu bật) chạy y như khi dời tay
+        result = action()
     finally:
         for o, m in saved:
             o.matrix_world = m   # trả đúng ma trận gốc, không cộng trừ nên không trôi số
-        view_layer.update()
-    return ok, True
+        view_layer.update()      # Live (nếu bật) tự đồng bộ lại instance_offset = tâm + anchor
+    return result, True
 
 def atlat_bake_collection_offset(coll):
     center = atlat_get_collection_center(coll)
@@ -162,13 +157,8 @@ class OBJECT_OT_atlat_cn_set_anchor(bpy.types.Operator):
         if not colls:
             self.report({'WARNING'}, "Không tìm thấy Collection nào chứa object đang chọn")
             return {'CANCELLED'}
-        n = moved = 0
-        for c in colls:
-            ok, did_move = atlat_cn_set_anchor_at_origin(context, c)
-            n += 1 if ok else 0
-            moved += 1 if did_move else 0
-        extra = f" ({moved} collection đã được đưa về gốc để chốt rồi trả lại vị trí cũ)" if moved else ""
-        self.report({'INFO'}, f"Đã chốt hiện trạng cho {n} Collection.{extra}")
+        n = sum(1 for c in colls if atlat_cn_set_anchor(c))
+        self.report({'INFO'}, f"Đã chốt hiện trạng cho {n} Collection.")
         return {'FINISHED'}
 
 class OBJECT_OT_atlat_cn_zero_offset(bpy.types.Operator):
@@ -189,12 +179,16 @@ class OBJECT_OT_atlat_cn_zero_offset(bpy.types.Operator):
         if not colls:
             self.report({'WARNING'}, "Không tìm thấy Collection nào chứa object đang chọn")
             return {'CANCELLED'}
-        n = 0
+        n = moved = 0
         for c in colls:
-            c.instance_offset = (0.0, 0.0, 0.0)
-            atlat_cn_set_anchor(c)
+            def _zero(c=c):
+                c.instance_offset = (0.0, 0.0, 0.0)
+                atlat_cn_set_anchor(c)
+            _, did_move = atlat_cn_run_at_origin(context, c, _zero)
             n += 1
-        self.report({'INFO'}, f"Đã xoá offset và chốt lại neo cho {n} Collection.")
+            moved += 1 if did_move else 0
+        extra = f" ({moved} collection đã được đưa về gốc để xoá offset rồi trả lại vị trí cũ)" if moved else ""
+        self.report({'INFO'}, f"Đã xoá offset và chốt lại neo cho {n} Collection.{extra}")
         return {'FINISHED'}
 
 class OBJECT_OT_atlat_cn_bake(bpy.types.Operator):
